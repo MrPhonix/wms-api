@@ -1,6 +1,10 @@
 from io import StringIO
 from typing import Any
+from datetime import timedelta
 
+from django.utils import timezone
+
+from .models import Location, OccupancySnapshot, Pallet, User
 from django.core.management import call_command
 from rest_framework.test import APITestCase
 
@@ -122,3 +126,16 @@ class WarehouseApiTests(APITestCase):
     def test_non_admin_cannot_manage_users(self):
         self.as_user(self.tech)
         self.assertEqual(self.client.get("/api/users/").status_code, 403)
+    def test_day_without_snapshot_carries_previous_value(self):
+        yesterday = timezone.localdate() - timedelta(days=1)
+        OccupancySnapshot.objects.filter(date=yesterday).delete()
+        self.as_user(self.auditor)
+        days = self.client.get("/api/dashboard/history/").data["days"]
+        self.assertEqual(days[-2]["source"], "carried")
+        self.assertEqual(days[-2]["occupied"], days[-3]["occupied"])
+
+    def test_load_updates_today_snapshot(self):
+        self.as_user(self.tech)
+        self.load("B2")
+        snap = OccupancySnapshot.objects.get(date=timezone.localdate())
+        self.assertEqual(snap.occupied, Pallet.objects.filter(status="stored").count())

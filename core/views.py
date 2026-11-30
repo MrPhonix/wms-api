@@ -12,7 +12,7 @@ from rest_framework.decorators import action, api_view, authentication_classes, 
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
-
+from .services import current_occupied, record_today_snapshot
 from .models import Location, OccupancySnapshot, Pallet, Shuttle, StockMovement, User
 from .permissions import IsAdmin, IsAuditorOrAdmin, IsTechnicianOrAdmin
 from .serializers import (
@@ -121,7 +121,9 @@ class LoadPalletView(APIView):
                 StockMovement.objects.create(
                     action=StockMovement.Action.LOAD, pallet=pallet,
                     location=location, performed_by=request.user,
+                    
                 )
+                record_today_snapshot()
         except IntegrityError:
             # Database constraint caught a race that slipped past the checks above
             return conflict("The location or pallet number was taken by another operation. Refresh and try again.")
@@ -157,6 +159,7 @@ class UnloadView(APIView):
                 action=StockMovement.Action.UNLOAD, pallet=pallet,
                 location=location, performed_by=request.user,
             )
+            record_today_snapshot()
 
         return Response({
             "detail": f"Pallet {pallet.pallet_number} unloaded from {code} via A1.",
@@ -215,23 +218,30 @@ class DashboardHistoryView(APIView):
         today = timezone.localdate()
         start = today - timedelta(days=6)
         snapshots = {s.date: s for s in OccupancySnapshot.objects.filter(date__gte=start, date__lt=today)}
-        live_occupied = Pallet.objects.filter(status=STORED).count()
+        last_known = OccupancySnapshot.objects.filter(date__lt=start).order_by("-date").first()
+        live = current_occupied()
 
         days = []
         for i in range(7):
             day = start + timedelta(days=i)
             if day == today:
-                days.append({"date": day, "occupied": live_occupied,
-                             "free": STORAGE_CAPACITY - live_occupied, "source": "live"})
-            elif day in snapshots:
-                s = snapshots[day]
-                days.append({"date": day, "occupied": s.occupied, "free": s.free, "source": "snapshot"})
+                days.append({"date": day, "occupied": live, "free": STORAGE_CAPACITY - live, "source": "live"})
+                continue
+            snap = snapshots.get(day)
+            if snap:
+                last_known = snap
+                days.append({"date": day, "occupied": snap.occupied, "free": snap.free, "source": "snapshot"})
+            elif last_known:
+                # No load/unload that day, so occupancy did not change
+                days.append({"date": day, "occupied": last_known.occupied, "free": last_known.free,
+                             "source": "carried"})
             else:
                 days.append({"date": day, "occupied": None, "free": None, "source": "missing"})
 
         return Response({
-            "definition": "Past days: end-of-day occupied/free storage count (seeded snapshots). "
-                          "Today: live count from current stock.",
+            "definition": "Each bar is the end-of-day occupied/free storage count. Load and unload update "
+                          "the day's snapshot; days with no movements carry the previous value forward. "
+                          "Today is the live count.",
             "days": days,
         })
 

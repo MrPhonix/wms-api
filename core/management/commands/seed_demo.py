@@ -1,6 +1,6 @@
 import os
 from datetime import timedelta
-
+from core.services import record_today_snapshot
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.db.models import Q
@@ -104,3 +104,4 @@ class Command(BaseCommand):
                 date=day,
                 defaults={"occupied": occupied, "free": STORAGE_CAPACITY - occupied},
             )
+        record_today_snapshot()
